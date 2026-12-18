@@ -48,6 +48,7 @@ from qgis.PyQt.QtCore import QCoreApplication, QObject, pyqtSignal
 from .layer import LayerSource, SyncAction
 from .offliners import BaseOffliner
 from .project import BaseMapType, ProjectConfig
+from .project_storage import postgres_id, resource_root
 from .utils.file_utils import (
     copy_additional_project_files,
     copy_attachments,
@@ -163,8 +164,16 @@ class OfflineConverter(QObject):
     def convert(self, reload_original_project: bool = True) -> None:
         """Convert the project to a portable project."""
         project = QgsProject.instance()
-        self.original_filename = Path(project.fileName())
+        original_uri = project.fileName()
+        dirty = project.isDirty()
+        self.postgres_id = postgres_id(project)
+        if self.postgres_id and self.export_type != ExportType.Cable:
+            raise PackagingFailedError(
+                self.tr("Use cable export for PostgreSQL projects.")
+            )
+        self.resource_root = resource_root(project)
         self.backup_filename = make_temp_qgis_file(project)
+        self.source_dir = self.resource_root or Path(self.backup_filename).parent
 
         try:
             self._convert(project)
@@ -174,12 +183,18 @@ class OfflineConverter(QObject):
                 QgsProject.instance().clear()
                 QCoreApplication.processEvents()
 
-                open_project(str(self.original_filename), self.backup_filename)
+                if not open_project(original_uri, self.backup_filename):
+                    raise PackagingFailedError(
+                        self.tr("Failed to restore the source project.")
+                    )
+                project.setDirty(dirty)
 
             self.total_progress_updated.emit(100, 100, self.tr("Finished"))
 
     def _get_additional_project_files(self, project: QgsProject) -> list[str]:
-        original_project_path = Path(self.original_filename).parent
+        if self.postgres_id:
+            return []
+        original_project_path = self.source_dir
         additional_project_files = []
 
         # Check for image decoration asset
@@ -198,18 +213,17 @@ class OfflineConverter(QObject):
 
         # Get project plugin asset
         additional_project_files += get_project_like_files(
-            self.original_filename, ".qml"
+            Path(project.fileName()), ".qml"
         )
         # Get project translations assets
         additional_project_files += get_project_like_files(
-            self.original_filename, "_[A-Za-z][A-Za-z].qm"
+            Path(project.fileName()), "_[A-Za-z][A-Za-z].qm"
         )
 
         return additional_project_files
 
     def _convert(self, project: QgsProject) -> None:  # noqa: PLR0912, PLR0915, C901
         xml_elements_to_preserve = {}
-        original_project_filename = Path(project.fileName())
         tmp_project_filename = ""
 
         if self.export_type == ExportType.Cable:
@@ -356,13 +370,13 @@ class OfflineConverter(QObject):
                 self.__offline_layer_names.append(layer.name())
             elif layer_action in (SyncAction.COPY, SyncAction.NO_ACTION):
                 copied_files = layer_source.copy(
-                    original_project_filename.parent,
+                    self.source_dir,
                     self._export_filename.parent,
                     copied_files,
                 )
             elif layer_action == SyncAction.KEEP_EXISTENT:
                 copied_files = layer_source.copy(
-                    original_project_filename.parent,
+                    self.source_dir,
                     self._export_filename.parent,
                     copied_files,
                     True,
@@ -375,7 +389,12 @@ class OfflineConverter(QObject):
         export_project_filename = self._export_filename
 
         # save the original project path
-        self._project_config.original_project_path = str(self.original_filename)
+        self._project_config.original_project_path = (
+            "" if self.postgres_id else project.fileName()
+        )
+        if self.postgres_id:
+            self._project_config.original_postgres_id = self.postgres_id
+            project.setPresetHomePath("")
 
         self._check_canceled()
 
@@ -388,7 +407,8 @@ class OfflineConverter(QObject):
             )
 
         # save the offline project twice so that the offline plugin can "know" that it's a relative path
-        QgsProject.instance().write(str(export_project_filename))
+        if not project.write(str(export_project_filename)):
+            raise PackagingFailedError(self.tr("Could not write the field package."))
 
         if self.dirs_to_copy is None:
             dirs_to_copy = {}
@@ -398,13 +418,13 @@ class OfflineConverter(QObject):
             dirs_to_copy = self.dirs_to_copy
 
         for source_dir, should_copy in dirs_to_copy.items():
-            if not should_copy:
+            if not should_copy or not self.resource_root:
                 continue
 
             self._check_canceled()
 
             copy_attachments(
-                self.original_filename.parent,
+                self.source_dir,
                 export_project_filename.parent,
                 Path(source_dir),
             )
@@ -453,7 +473,7 @@ class OfflineConverter(QObject):
         # Change SVG and Raster symbols path to relative or embedded
         for layer in QgsProject.instance().mapLayers().values():
             set_relative_embed_layer_symbols_on_project(
-                layer, self.original_filename.parent, self._export_filename.parent
+                layer, self.source_dir, self._export_filename.parent
             )
 
         self._check_canceled()
@@ -463,7 +483,8 @@ class OfflineConverter(QObject):
             xml_elements_to_preserve
         )
         project.writeProject.connect(on_original_project_write)
-        QgsProject.instance().write(str(export_project_filename))
+        if not project.write(str(export_project_filename)):
+            raise PackagingFailedError(self.tr("Could not write the field package."))
         project.writeProject.disconnect(on_original_project_write)
 
     def remove_empty_groups_from_layer_tree_group(

@@ -8,6 +8,7 @@ from qgis.PyQt.QtCore import QObject
 
 from libqfieldsync.layer import LayerSource, SyncAction, UnsupportedPrimaryKeyError
 from libqfieldsync.project import BaseMapType, ProjectConfig
+from libqfieldsync.project_storage import resource_root
 from libqfieldsync.utils.file_utils import is_valid_filepath, isascii
 
 from .offline_converter import ExportType
@@ -286,7 +287,9 @@ class ProjectChecker:
 
     def check_files_have_unsupported_characters(self) -> Optional[FeedbackResult]:
         problematic_paths = []
-        home_path = Path(self.project.fileName()).parent
+        home_path = resource_root(self.project)
+        if home_path is None:
+            return None
         try:
             for path in home_path.rglob("*"):
                 relative_path = path.relative_to(home_path)
@@ -480,7 +483,10 @@ class ProjectChecker:
         ):
             return None
 
-        home_path = Path(self.project.fileName()).parent.resolve()
+        home_path = resource_root(self.project)
+        if home_path is None:
+            return None
+        home_path = home_path.resolve()
         layer_path = Path(layer_source.filename).resolve()
 
         if home_path and home_path not in layer_path.parents:

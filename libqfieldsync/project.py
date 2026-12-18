@@ -61,6 +61,7 @@ class ProjectConfig:
     base_map_tiles_min_zoom_level = pfield(int, "/baseMapTilesMinZoomLevel", 14)
     base_map_tiles_max_zoom_level = pfield(int, "/baseMapTilesMaxZoomLevel", 14)
     offline_copy_only_aoi = pfield(bool, "/offlineCopyOnlyAoi", False)
+    original_postgres_id = pfield(str, "/originalPostgresId", "")
     original_project_path = pfield(str, "/originalProjectPath", "")
     imported_files_checksums: Field["list[str]"] = pfield(
         list, "/importedFilesChecksums", list

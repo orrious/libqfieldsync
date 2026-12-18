@@ -33,7 +33,7 @@ def get_project_title(project: QgsProject) -> str:
     if project.title():
         return project.title()
     else:
-        return Path(project.fileName()).stem
+        return project.baseName()
 
 
 def open_project(filename: str, filename_to_read: Optional[str] = None) -> bool:
@@ -49,9 +49,14 @@ def open_project(filename: str, filename_to_read: Optional[str] = None) -> bool:
 def make_temp_qgis_file(project: QgsProject) -> str:
     project_backup_dir = tempfile.mkdtemp()
     original_filename = project.fileName()
-    backup_filename = os.path.join(project_backup_dir, f"{project.baseName()}.qgs")
-    project.write(backup_filename)
-    project.setFileName(original_filename)
+    backup_filename = os.path.join(project_backup_dir, "backup.qgs")
+    dirty = project.isDirty()
+    try:
+        if not project.write(backup_filename):
+            raise OSError("Could not save the project backup")
+    finally:
+        project.setFileName(original_filename)
+        project.setDirty(dirty)
 
     return backup_filename
 
